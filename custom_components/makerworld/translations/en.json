@@ -1,0 +1,44 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "MakerWorld Account Setup",
+        "description": "Enter your Bambu Lab / MakerWorld Bearer token. Optionally enter your MakerWorld handle or specific model IDs/URLs to monitor. Gift card points, value, and currency can be adjusted anytime on your dashboard.",
+        "data": {
+          "token": "MakerWorld / Bambu Bearer Token",
+          "handle": "MakerWorld Handle (optional, e.g. maker123)",
+          "monitor_all_models": "Monitor all uploaded models automatically",
+          "custom_model_ids": "Model IDs or URLs to monitor (comma-separated, e.g. 3707428)"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Failed to connect to MakerWorld API. Please check your internet connection.",
+      "invalid_auth": "Authentication failed. The token is invalid or expired."
+    },
+    "abort": {
+      "already_configured": "This MakerWorld account is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "MakerWorld Options",
+        "description": "Enter your MakerWorld handle to pick from your uploaded models, or paste specific model IDs/URLs (e.g. 3707428) separated by commas.",
+        "data": {
+          "handle": "MakerWorld Handle (e.g. maker123)",
+          "monitor_all_models": "Monitor all uploaded models automatically (uncheck to select individual models)",
+          "custom_model_ids": "Extra Model IDs or URLs to monitor (e.g. 3707428)",
+          "scan_interval": "Update interval (in minutes)"
+        }
+      },
+      "select_models": {
+        "title": "Select Models to Monitor",
+        "description": "Choose which of your uploaded MakerWorld models you want to track as sensors in Home Assistant.",
+        "data": {
+          "watched_models": "Models to monitor"
+        }
+      }
+    }
+  }
+}

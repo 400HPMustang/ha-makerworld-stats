@@ -1,0 +1,10 @@
+{
+  "domain": "makerworld",
+  "name": "MakerWorld Stats",
+  "codeowners": ["@peggleg"],
+  "config_flow": true,
+  "documentation": "https://github.com/peggleg/ha-makerworld-stats",
+  "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/peggleg/ha-makerworld-stats/issues",
+  "version": "1.0.0"
+}
