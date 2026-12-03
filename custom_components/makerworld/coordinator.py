@@ -97,7 +97,7 @@ def _extract_designs_from_next_data(obj: Any, found: dict[str, dict[str, Any]]) 
 async def async_fetch_uploaded_models(
     handle: str, token: str = ""
 ) -> list[dict[str, Any]]:
-    """Fetch all uploaded models: tries authenticated data-overview first (no 20-item limit), then @handle/upload."""
+    """Fetch all uploaded models by merging data-overview (all historical) and @handle/upload (newest)."""
     headers = {
         "User-Agent": (
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -109,9 +109,12 @@ async def async_fetch_uploaded_models(
     if token:
         headers["Cookie"] = token if "token=" in token else f"token={token}"
 
-    async with async_timeout.timeout(20):
+    merged_by_id: dict[str, dict[str, Any]] = {}
+    clean_handle = handle.strip().lstrip("@")
+
+    async with async_timeout.timeout(25):
         async with aiohttp.ClientSession() as session:
-            # 1. Try authenticated creator data-overview (returns all models in statisticalList)
+            # 1. Authenticated creator data-overview (returns full historical statisticalList)
             if token:
                 try:
                     async with session.get(MODEL_OVERVIEW_URL, headers=headers) as resp:
@@ -125,11 +128,12 @@ async def async_fetch_uploaded_models(
                                     .get("pageProps", {})
                                     .get("statisticalList", [])
                                 )
-                                if stat_list:
-                                    models = [
-                                        {
-                                            "designId": str(item["designId"]),
-                                            "title": item.get("title", f"Model {item['designId']}"),
+                                for item in stat_list:
+                                    if isinstance(item, dict) and item.get("designId"):
+                                        did = str(item["designId"])
+                                        merged_by_id[did] = {
+                                            "designId": did,
+                                            "title": item.get("title", f"Model {did}"),
                                             "cover": item.get("cover", ""),
                                             "download": int(item.get("download", 0) or 0),
                                             "like": int(item.get("like", 0) or 0),
@@ -139,70 +143,49 @@ async def async_fetch_uploaded_models(
                                             "collect": int(item.get("collect", 0) or 0),
                                             "view": int(item.get("view", 0) or 0),
                                         }
-                                        for item in stat_list
-                                        if isinstance(item, dict) and item.get("designId")
-                                    ]
-                                    models.sort(key=lambda m: m["download"], reverse=True)
-                                    return models
                 except Exception as err:
-                    _LOGGER.debug("data-overview model fetch fallback: %s", err)
+                    _LOGGER.debug("data-overview model fetch error: %s", err)
 
-            # 2. Fallback to public @handle/upload page (first 20 models in SSR)
-            clean_handle = handle.strip().lstrip("@")
-            if not clean_handle:
-                return []
+            # 2. Public @handle/upload page (always includes newest published models immediately)
+            if clean_handle:
+                url = UPLOAD_PAGE_URL.format(handle=clean_handle)
+                try:
+                    async with session.get(url, headers=headers) as resp:
+                        if resp.status == 200:
+                            html = await resp.text()
+                            match = NEXT_DATA_RE.search(html)
+                            if match:
+                                next_data = json.loads(match.group(1))
+                                found: dict[str, dict[str, Any]] = {}
+                                _extract_designs_from_next_data(
+                                    next_data.get("props", {}).get("pageProps", {}),
+                                    found,
+                                )
+                                for design_id, item in found.items():
+                                    if design_id not in merged_by_id:
+                                        merged_by_id[design_id] = {
+                                            "designId": design_id,
+                                            "title": item.get("title", f"Model {design_id}"),
+                                            "cover": item.get("cover") or item.get("coverUrl") or "",
+                                            "download": int(item.get("downloadCount", item.get("download", 0)) or 0),
+                                            "like": int(item.get("likeCount", item.get("like", 0)) or 0),
+                                            "print": int(item.get("printCount", item.get("print", 0)) or 0),
+                                            "boost": int(item.get("boostCount", item.get("boost", 0)) or 0),
+                                        }
+                        else:
+                            _LOGGER.warning(
+                                "Failed to fetch MakerWorld upload page for @%s (HTTP %s)",
+                                clean_handle,
+                                resp.status,
+                            )
+                except Exception as err:
+                    _LOGGER.warning(
+                        "Error fetching MakerWorld upload page for @%s: %s",
+                        clean_handle,
+                        err,
+                    )
 
-            url = UPLOAD_PAGE_URL.format(handle=clean_handle)
-            try:
-                async with session.get(url, headers=headers) as resp:
-                    if resp.status != 200:
-                        _LOGGER.warning(
-                            "Failed to fetch MakerWorld upload page for @%s (HTTP %s)",
-                            clean_handle,
-                            resp.status,
-                        )
-                        return []
-                    html = await resp.text()
-            except Exception as err:
-                _LOGGER.warning(
-                    "Error fetching MakerWorld upload page for @%s: %s",
-                    clean_handle,
-                    err,
-                )
-                return []
-
-    match = NEXT_DATA_RE.search(html)
-    if not match:
-        _LOGGER.warning(
-            "MakerWorld upload page for @%s did not contain __NEXT_DATA__ (possible Cloudflare challenge)",
-            clean_handle,
-        )
-        return []
-
-    try:
-        next_data = json.loads(match.group(1))
-    except Exception as err:
-        _LOGGER.warning("Failed to parse __NEXT_DATA__ for @%s: %s", clean_handle, err)
-        return []
-
-    found: dict[str, dict[str, Any]] = {}
-    _extract_designs_from_next_data(
-        next_data.get("props", {}).get("pageProps", {}), found
-    )
-
-    models = []
-    for design_id, item in found.items():
-        models.append(
-            {
-                "designId": design_id,
-                "title": item.get("title", f"Model {design_id}"),
-                "cover": item.get("cover") or item.get("coverUrl") or "",
-                "download": int(item.get("downloadCount", item.get("download", 0)) or 0),
-                "like": int(item.get("likeCount", item.get("like", 0)) or 0),
-                "print": int(item.get("printCount", item.get("print", 0)) or 0),
-                "boost": int(item.get("boostCount", item.get("boost", 0)) or 0),
-            }
-        )
+    models = list(merged_by_id.values())
     models.sort(key=lambda m: m["download"], reverse=True)
     return models
 
