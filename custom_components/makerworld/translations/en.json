@@ -10,6 +10,20 @@
           "monitor_all_models": "Monitor all uploaded models automatically",
           "custom_model_ids": "Model IDs or URLs to monitor (comma-separated, e.g. 3707428)"
         }
+      },
+      "reauth_confirm": {
+        "title": "Reauthenticate MakerWorld",
+        "description": "Your MakerWorld / Bambu Lab Bearer token has expired or is no longer valid. Paste a fresh token from your browser to resume tracking without losing your entities or history.",
+        "data": {
+          "token": "New MakerWorld / Bambu Bearer Token"
+        }
+      },
+      "reconfigure": {
+        "title": "Update MakerWorld Token",
+        "description": "Paste a new Bambu Lab / MakerWorld Bearer token to update your credentials in-place.",
+        "data": {
+          "token": "MakerWorld / Bambu Bearer Token"
+        }
       }
     },
     "error": {
@@ -17,7 +31,9 @@
       "invalid_auth": "Authentication failed. The token is invalid or expired."
     },
     "abort": {
-      "already_configured": "This MakerWorld account is already configured."
+      "already_configured": "This MakerWorld account is already configured.",
+      "reauth_successful": "Reauthentication was successful.",
+      "reconfigure_successful": "Token updated successfully."
     }
   },
   "options": {

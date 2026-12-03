@@ -1,6 +1,7 @@
 """Config flow for MakerWorld Stats integration."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 import logging
 from typing import Any
 import aiohttp
@@ -111,6 +112,62 @@ class MakerWorldConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     vol.Optional(CONF_CUSTOM_MODEL_IDS, default=""): str,
                 }
             ),
+            errors=errors,
+        )
+
+    async def async_step_reauth(
+        self, entry_data: Mapping[str, Any]
+    ) -> FlowResult:
+        """Handle reauthentication when the MakerWorld token expires."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Confirm and save the refreshed token during reauth."""
+        return await self._async_update_token_step(
+            step_id="reauth_confirm",
+            reason="reauth_successful",
+            user_input=user_input,
+        )
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Allow the user to update their Bearer token anytime via Reconfigure."""
+        return await self._async_update_token_step(
+            step_id="reconfigure",
+            reason="reconfigure_successful",
+            user_input=user_input,
+        )
+
+    async def _async_update_token_step(
+        self,
+        step_id: str,
+        reason: str,
+        user_input: dict[str, Any] | None,
+    ) -> FlowResult:
+        """Shared handler for reauth and reconfigure token updates."""
+        errors: dict[str, str] = {}
+        entry = self.hass.config_entries.async_get_entry(self.context["entry_id"])
+        if entry is None:
+            return self.async_abort(reason="unknown")
+
+        if user_input is not None:
+            token = user_input[CONF_TOKEN].strip()
+            success, result_or_error = await validate_token(token)
+            if success:
+                self.hass.config_entries.async_update_entry(
+                    entry,
+                    data={**entry.data, CONF_TOKEN: token},
+                )
+                await self.hass.config_entries.async_reload(entry.entry_id)
+                return self.async_abort(reason=reason)
+            errors["base"] = str(result_or_error)
+
+        return self.async_show_form(
+            step_id=step_id,
+            data_schema=vol.Schema({vol.Required(CONF_TOKEN): str}),
             errors=errors,
         )
 

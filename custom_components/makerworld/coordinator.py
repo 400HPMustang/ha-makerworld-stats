@@ -13,6 +13,7 @@ import aiohttp
 import async_timeout
 
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
@@ -408,7 +409,7 @@ class MakerWorldDataUpdateCoordinator(DataUpdateCoordinator[dict]):
                 async with aiohttp.ClientSession() as session:
                     async with session.get(API_BASE_URL, headers=headers) as response:
                         if response.status in (401, 403):
-                            raise UpdateFailed(
+                            raise ConfigEntryAuthFailed(
                                 "Authentication failed: invalid or expired MakerWorld token"
                             )
                         if response.status != 200:
