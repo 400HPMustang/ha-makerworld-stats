@@ -202,8 +202,15 @@ class MakerWorldModelSensor(CoordinatorEntity[MakerWorldDataUpdateCoordinator], 
         return self._model_data.get("cover") or None
 
     @property
-    def native_value(self) -> int:
-        """Return total downloads for this model."""
+    def available(self) -> bool:
+        """Return True if the coordinator has data for this model."""
+        return super().available and bool(self._model_data)
+
+    @property
+    def native_value(self) -> int | None:
+        """Return total downloads for this model, or None when unavailable."""
+        if not self._model_data:
+            return None
         return int(self._model_data.get("download", 0) or 0)
 
     @property

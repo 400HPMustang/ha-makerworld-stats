@@ -561,6 +561,9 @@ class MakerWorldDataUpdateCoordinator(DataUpdateCoordinator[dict]):
                             models_list.append(res)
                         elif mid in fallback_by_id:
                             models_list.append(fallback_by_id[mid])
+                        elif mid in previous_models:
+                            _LOGGER.debug("Reusing previous data for failed model %s", mid)
+                            models_list.append(dict(previous_models[mid]))
 
                     for item in models_list:
                         mid = str(item.get("designId"))
@@ -577,7 +580,7 @@ class MakerWorldDataUpdateCoordinator(DataUpdateCoordinator[dict]):
 
         models_list.sort(key=lambda m: m["download"], reverse=True)
         models: dict[str, dict[str, Any]] = {}
-        previous_models = (self.data or {}).get("models", {}) if self.data else {}
+        previous_models: dict[str, dict[str, Any]] = (self.data or {}).get("models", {})
         for rank, item in enumerate(models_list, start=1):
             item["rank"] = rank
             design_id = item["designId"]
