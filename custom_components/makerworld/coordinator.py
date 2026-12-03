@@ -23,6 +23,7 @@ from .const import (
     DESIGN_API_URL,
     UPLOAD_PAGE_URL,
     MODEL_OVERVIEW_URL,
+    PUBLISHED_DESIGNS_URL,
     CONF_TOKEN,
     CONF_HANDLE,
     CONF_MONITOR_ALL_MODELS,
@@ -44,8 +45,32 @@ NEXT_DATA_RE = re.compile(
     r'<script[^>]+id="__NEXT_DATA__"[^>]*>(.*?)</script>',
     re.DOTALL,
 )
+
 MODEL_URL_RE = re.compile(r"/models/(\d+)")
 PLAIN_ID_RE = re.compile(r"^\d+$")
+
+_SUFFIX_MULTIPLIERS = {"k": 1_000, "m": 1_000_000}
+
+
+def _to_int(value: Any) -> int:
+    """Convert MakerWorld numeric values (int, numeric string, "1.2k") to int."""
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, (int, float)):
+        return int(value)
+    if isinstance(value, str):
+        text = value.strip().lower().replace(",", "")
+        if not text:
+            return 0
+        multiplier = 1
+        if text[-1] in _SUFFIX_MULTIPLIERS:
+            multiplier = _SUFFIX_MULTIPLIERS[text[-1]]
+            text = text[:-1]
+        try:
+            return int(float(text) * multiplier)
+        except ValueError:
+            return 0
+    return 0
 
 
 def parse_model_ids(raw: str) -> list[str]:
@@ -139,7 +164,7 @@ async def async_fetch_uploaded_models(
                                             "download": int(item.get("download", 0) or 0),
                                             "like": int(item.get("like", 0) or 0),
                                             "print": int(item.get("print", 0) or 0),
-                                            "boost": int(item.get("boost", 0) or 0),
+                                            "boost": _to_int(item.get("boost", 0)),
                                             "point": int(item.get("point", 0) or 0),
                                             "collect": int(item.get("collect", 0) or 0),
                                             "view": int(item.get("view", 0) or 0),
@@ -168,10 +193,15 @@ async def async_fetch_uploaded_models(
                                             "designId": design_id,
                                             "title": item.get("title", f"Model {design_id}"),
                                             "cover": item.get("cover") or item.get("coverUrl") or "",
-                                            "download": int(item.get("downloadCount", item.get("download", 0)) or 0),
-                                            "like": int(item.get("likeCount", item.get("like", 0)) or 0),
-                                            "print": int(item.get("printCount", item.get("print", 0)) or 0),
-                                            "boost": int(item.get("boostCount", item.get("boost", 0)) or 0),
+                                            "download": _to_int(item.get("downloadCount", item.get("download", 0))),
+                                            "like": _to_int(item.get("likeCount", item.get("like", 0))),
+                                            "print": _to_int(item.get("printCount", item.get("print", 0))),
+                                            "boost": _to_int(
+                                                item.get(
+                                                    "boostCnt",
+                                                    item.get("boostCount", item.get("boost", 0)),
+                                                )
+                                            ),
                                         }
                         else:
                             _LOGGER.warning(
@@ -380,13 +410,66 @@ class MakerWorldDataUpdateCoordinator(DataUpdateCoordinator[dict]):
             "like": int(d.get("likeCount", d.get("like", 0)) or 0),
             "print": int(d.get("printCount", d.get("print", 0)) or 0),
             "profile_prints": profile_prints,
-            "boost": int(
-                d.get("boostCount", d.get("boost", d.get("boostGained", 0))) or 0
+            "boost": _to_int(
+                d.get("boostCnt", d.get("boostCount", d.get("boost", 0)))
             ),
-            "point": int(d.get("point", 0) or 0),
-            "collect": int(d.get("collectCount", d.get("collect", 0)) or 0),
-            "view": int(d.get("viewCount", d.get("view", 0)) or 0),
+            "point": _to_int(d.get("point", 0)),
+            "collect": _to_int(d.get("collectCount", d.get("collect", 0))),
+            "view": _to_int(d.get("viewCount", d.get("view", 0))),
         }
+    async def _async_fetch_published_boosts(
+        self, session: aiohttp.ClientSession, uid: str, headers: dict[str, str]
+    ) -> dict[str, int]:
+        """Map design ID -> boost count from the published-designs listing.
+
+        The design-detail endpoint exposes no boost field; ``boostCnt`` is only
+        returned on the published-designs list route.
+        """
+        boosts: dict[str, int] = {}
+        if not uid:
+            return boosts
+
+        offset = 0
+        limit = 50
+        max_pages = 40
+        for _ in range(max_pages):
+            url = PUBLISHED_DESIGNS_URL.format(uid=uid, offset=offset, limit=limit)
+            try:
+                async with session.get(url, headers=headers) as resp:
+                    if resp.status != 200:
+                        _LOGGER.debug(
+                            "Failed to fetch published designs for %s (HTTP %s)",
+                            uid,
+                            resp.status,
+                        )
+                        break
+                    payload = await resp.json(content_type=None)
+            except Exception as err:
+                _LOGGER.debug(
+                    "Error fetching published designs for %s: %s", uid, err
+                )
+                break
+
+            hits = payload.get("hits") if isinstance(payload, dict) else None
+            if not isinstance(hits, list) or not hits:
+                break
+
+            for hit in hits:
+                if not isinstance(hit, dict):
+                    continue
+                design_id = hit.get("id")
+                if design_id is None:
+                    continue
+                boosts[str(design_id)] = _to_int(
+                    hit.get("boostCnt", hit.get("boostCount", hit.get("boostGained", 0)))
+                )
+
+            total = _to_int(payload.get("total", 0))
+            offset += len(hits)
+            if len(hits) < limit or (total and offset >= total):
+                break
+
+        return boosts
 
     async def _async_update_data(self) -> dict:
         """Fetch profile data and watched model stats."""
@@ -424,13 +507,28 @@ class MakerWorldDataUpdateCoordinator(DataUpdateCoordinator[dict]):
 
                         raw_json = await response.json(content_type=None)
 
+                    profile_data = (
+                        raw_json.get("data", raw_json) if isinstance(raw_json, dict) else {}
+                    )
+                    user_profile = (
+                        profile_data.get("user")
+                        if isinstance(profile_data.get("user"), dict)
+                        else {}
+                    )
+                    resolved_uid = str(
+                        user_profile.get("uid") or profile_data.get("uid") or ""
+                    )
+                    boosts_by_id = await self._async_fetch_published_boosts(
+                        session, resolved_uid, headers
+                    )
+
                     target_ids: list[str] = []
                     seen_ids: set[str] = set()
                     fallback_by_id: dict[str, dict[str, Any]] = {}
 
                     if monitor_all:
-                        data_preview = raw_json.get("data", raw_json) if isinstance(raw_json, dict) else {}
-                        user_preview = data_preview.get("user", {}) if isinstance(data_preview.get("user"), dict) else {}
+                        data_preview = profile_data
+                        user_preview = user_profile
                         resolved_handle = (
                             self.entry.options.get(CONF_HANDLE)
                             or self.entry.data.get(CONF_HANDLE)
@@ -461,6 +559,15 @@ class MakerWorldDataUpdateCoordinator(DataUpdateCoordinator[dict]):
                             models_list.append(res)
                         elif mid in fallback_by_id:
                             models_list.append(fallback_by_id[mid])
+
+                    for item in models_list:
+                        mid = str(item.get("designId"))
+                        boost_val = boosts_by_id.get(mid)
+                        if boost_val is None:
+                            boost_val = _to_int(item.get("boost", 0))
+                        if not boost_val and mid in fallback_by_id:
+                            boost_val = _to_int(fallback_by_id[mid].get("boost", 0))
+                        item["boost"] = boost_val
         except UpdateFailed:
             raise
         except Exception as err:
