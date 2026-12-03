@@ -273,12 +273,17 @@ class MakerWorldDataUpdateCoordinator(DataUpdateCoordinator[dict]):
 
         velocity = 0.0
         if len(self._point_history) >= 2:
-            first_ts, first_pts = self._point_history[0]
-            last_ts, last_pts = self._point_history[-1]
+            first_ts = self._point_history[0][0]
+            last_ts = self._point_history[-1][0]
             dt_days = (last_ts - first_ts) / 86400.0
-            delta_pts = last_pts - first_pts
-            if dt_days > 0 and delta_pts > 0:
-                velocity = round(delta_pts / dt_days, 2)
+            earned_pts = sum(
+                max(0.0, curr_pts - prev_pts)
+                for (_, prev_pts), (_, curr_pts) in zip(
+                    self._point_history, self._point_history[1:]
+                )
+            )
+            if dt_days > 0 and earned_pts > 0:
+                velocity = round(earned_pts / dt_days, 2)
 
         if velocity > 0:
             days_to_next: str | float = f"{round(points_to_next / velocity, 1)} days"
