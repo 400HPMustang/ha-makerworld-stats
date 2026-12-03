@@ -12,6 +12,7 @@ from typing import Any
 import aiohttp
 import async_timeout
 
+from custom_components.makerworld.const import MAX_CONCURRENT_MODEL_FETCHES
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.storage import Store
@@ -253,6 +254,8 @@ class MakerWorldDataUpdateCoordinator(DataUpdateCoordinator[dict]):
         )
         self._point_history: list[list[float]] = []
 
+        self._fetch_semaphore = asyncio.Semaphore(MAX_CONCURRENT_MODEL_FETCHES)
+
         scan_interval_min = entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
         super().__init__(
             hass,
@@ -368,19 +371,18 @@ class MakerWorldDataUpdateCoordinator(DataUpdateCoordinator[dict]):
                 merged.append(mid_str)
         return merged
 
-    async def _async_fetch_design(
-        self, session: aiohttp.ClientSession, design_id: str, headers: dict[str, str]
-    ) -> dict[str, Any] | None:
-        """Fetch stats for a single model ID from api.bambulab.com."""
+    async def _async_fetch_design(self, session, design_id, headers):
         url = DESIGN_API_URL.format(design_id=design_id)
         try:
-            async with session.get(url, headers=headers) as resp:
-                if resp.status != 200:
-                    _LOGGER.warning(
-                        "Failed to fetch model %s (HTTP %s)", design_id, resp.status
-                    )
-                    return None
-                raw = await resp.json(content_type=None)
+            async with self._fetch_semaphore:
+                async with async_timeout.timeout(15):
+                    async with session.get(url, headers=headers) as resp:
+                        if resp.status != 200:
+                            _LOGGER.warning(
+                                "Failed to fetch model %s (HTTP %s)", design_id, resp.status
+                            )
+                            return None
+                        raw = await resp.json(content_type=None)
         except Exception as err:
             _LOGGER.warning("Error fetching model %s: %s", design_id, err)
             return None
@@ -493,7 +495,7 @@ class MakerWorldDataUpdateCoordinator(DataUpdateCoordinator[dict]):
         watched_ids = self._get_watched_ids()
 
         try:
-            async with async_timeout.timeout(45):
+            async with async_timeout.timeout(60 + 15 * ((len(watched_ids) + MAX_CONCURRENT_MODEL_FETCHES - 1) // MAX_CONCURRENT_MODEL_FETCHES)):
                 async with aiohttp.ClientSession() as session:
                     async with session.get(API_BASE_URL, headers=headers) as response:
                         if response.status in (401, 403):
