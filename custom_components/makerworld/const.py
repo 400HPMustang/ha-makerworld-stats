@@ -36,3 +36,7 @@ API_BASE_URL = "https://api.bambulab.com/v1/design-user-service/my/profile"
 DESIGN_API_URL = "https://api.bambulab.com/v1/design-service/design/{design_id}"
 UPLOAD_PAGE_URL = "https://makerworld.com/en/@{handle}/upload"
 MODEL_OVERVIEW_URL = "https://makerworld.com/en/my/data-overview/model"
+PUBLISHED_DESIGNS_URL = (
+    "https://api.bambulab.com/v1/design-service/publisheddesigns/"
+    "{uid}?offset={offset}&limit={limit}&type=ALL"
+)
