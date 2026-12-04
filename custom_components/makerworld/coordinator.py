@@ -6,7 +6,8 @@ import json
 import logging
 import re
 import time
-from datetime import timedelta
+from datetime import timedelta, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import aiohttp
@@ -371,18 +372,48 @@ class MakerWorldDataUpdateCoordinator(DataUpdateCoordinator[dict]):
                 merged.append(mid_str)
         return merged
 
+    @staticmethod
+    def _retry_after_seconds(value: str | None) -> float:
+        """Parse Retry-After (delay-seconds or HTTP-date), defaulting to 2s."""
+        if value is not None:
+            try:
+                return float(max(0, int(value)))
+            except (ValueError, OverflowError):
+                try:
+                    retry_at = parsedate_to_datetime(value)
+                    if retry_at.tzinfo is None:
+                        retry_at = retry_at.replace(tzinfo=timezone.utc)
+                    return max(0.0, retry_at.timestamp() - time.time())
+                except (TypeError, ValueError, OverflowError, OSError):
+                    pass
+        return 2.0
+
     async def _async_fetch_design(self, session, design_id, headers):
         url = DESIGN_API_URL.format(design_id=design_id)
         try:
             async with self._fetch_semaphore:
-                async with async_timeout.timeout(15):
-                    async with session.get(url, headers=headers) as resp:
-                        if resp.status != 200:
-                            _LOGGER.warning(
-                                "Failed to fetch model %s (HTTP %s)", design_id, resp.status
+                for attempt in range(2):
+                    async with async_timeout.timeout(15):
+                        async with session.get(url, headers=headers) as resp:
+                            if resp.status == 200:
+                                raw = await resp.json(content_type=None)
+                                break
+                            if resp.status != 429 or attempt == 1:
+                                _LOGGER.warning(
+                                    "Failed to fetch model %s (HTTP %s)", design_id, resp.status
+                                )
+                                return None
+                            delay = self._retry_after_seconds(
+                                resp.headers.get("Retry-After")
                             )
-                            return None
-                        raw = await resp.json(content_type=None)
+                    # Release the response before waiting, but retain the semaphore slot.
+                    # Do not retry before the server's requested time or stall the poll.
+                    if delay > 30:
+                        _LOGGER.warning(
+                            "Rate limited fetching model %s; Retry-After exceeds 30s", design_id
+                        )
+                        return None
+                    await asyncio.sleep(delay)
         except Exception as err:
             _LOGGER.warning("Error fetching model %s: %s", design_id, err)
             return None
@@ -493,9 +524,10 @@ class MakerWorldDataUpdateCoordinator(DataUpdateCoordinator[dict]):
             )
         )
         watched_ids = self._get_watched_ids()
+        previous_models: dict[str, dict[str, Any]] = (self.data or {}).get("models", {})
 
         try:
-            async with async_timeout.timeout(60 + 15 * ((len(watched_ids) + MAX_CONCURRENT_MODEL_FETCHES - 1) // MAX_CONCURRENT_MODEL_FETCHES)):
+            async with asyncio.timeout(60) as update_timeout:
                 async with aiohttp.ClientSession() as session:
                     async with session.get(API_BASE_URL, headers=headers) as response:
                         if response.status in (401, 403):
@@ -551,6 +583,14 @@ class MakerWorldDataUpdateCoordinator(DataUpdateCoordinator[dict]):
                             seen_ids.add(mid)
                             target_ids.append(mid)
 
+                    # Budget against the actual model count, including auto-discovered models.
+                    # Each batch can take two 15s requests plus a 30s rate-limit delay.
+                    batches = (
+                        len(target_ids) + MAX_CONCURRENT_MODEL_FETCHES - 1
+                    ) // MAX_CONCURRENT_MODEL_FETCHES
+                    update_timeout.reschedule(
+                        asyncio.get_running_loop().time() + 60 * batches + 5
+                    )
                     fetched = await asyncio.gather(
                         *(self._async_fetch_design(session, mid, headers) for mid in target_ids),
                         return_exceptions=True,
@@ -573,14 +613,13 @@ class MakerWorldDataUpdateCoordinator(DataUpdateCoordinator[dict]):
                         if not boost_val and mid in fallback_by_id:
                             boost_val = _to_int(fallback_by_id[mid].get("boost", 0))
                         item["boost"] = boost_val
-        except UpdateFailed:
+        except (ConfigEntryAuthFailed, UpdateFailed):
             raise
         except Exception as err:
             raise UpdateFailed(f"Error communicating with MakerWorld API: {err}") from err
 
         models_list.sort(key=lambda m: m["download"], reverse=True)
         models: dict[str, dict[str, Any]] = {}
-        previous_models: dict[str, dict[str, Any]] = (self.data or {}).get("models", {})
         for rank, item in enumerate(models_list, start=1):
             item["rank"] = rank
             design_id = item["designId"]
